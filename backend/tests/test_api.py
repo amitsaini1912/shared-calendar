@@ -150,3 +150,60 @@ def test_allow_conflict_flag(client):
     client.post("/events", json=ev("A", "14:00", "15:00"), headers=A)
     r = client.post("/events", json=ev("B", "14:00", "15:00", allow_conflict=True), headers=B)
     assert r.status_code == 201
+
+
+# ---------------------------------------------------------------- Google failures -> 502
+class _FailingCalendar:
+    """Every call raises the given exception, like a broken Google connection."""
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def __getattr__(self, _name):
+        def boom(*_a):
+            raise self.exc
+        return boom
+
+
+def _http_error(status, reason):
+    import httplib2
+    from googleapiclient.errors import HttpError
+
+    content = ('{"error":{"message":"%s"}}' % reason).encode()
+    return HttpError(httplib2.Response({"status": status}), content)
+
+
+SECRET_LOOKING = "1//super-secret-refresh-token"
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("get", "/events", None),
+    ("post", "/events", ev("X", "10:00", "11:00")),
+    ("patch", "/events/ev1", {"title": "Y"}),
+    ("delete", "/events/ev1", None),
+    ("get", f"/availability?day={DAY}", None),
+])
+def test_refresh_error_becomes_502_without_secrets(client, method, path, body):
+    from google.auth.exceptions import RefreshError
+
+    gcal.set_calendar(_FailingCalendar(RefreshError(
+        f"invalid_client: The OAuth client was not found. token={SECRET_LOOKING}",
+        {"error": "invalid_client", "error_description": "The OAuth client was not found."},
+    )))
+    r = client.request(method, path, json=body, headers=A)
+    assert r.status_code == 502
+    msg = r.json()["detail"]
+    assert "authentication failed (invalid_client)" in msg
+    assert SECRET_LOOKING not in msg
+
+
+def test_google_http_error_becomes_502(client):
+    gcal.set_calendar(_FailingCalendar(_http_error(403, "Insufficient Permission")))
+    r = client.post("/events", json=ev("X", "10:00", "11:00"), headers=A)
+    assert r.status_code == 502
+    assert r.json()["detail"] == "Google Calendar API error 403: Insufficient Permission"
+
+
+def test_google_404_maps_to_404(client):
+    gcal.set_calendar(_FailingCalendar(_http_error(404, "Not Found")))
+    assert client.delete("/events/missing", headers=A).status_code == 404

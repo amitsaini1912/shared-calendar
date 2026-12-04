@@ -1,6 +1,7 @@
 """Business logic: Google Calendar sync + conflict engine + persistence."""
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -12,6 +13,8 @@ from .config import get_settings
 from .db import get_store
 from .gcal import get_calendar
 from .schemas import EventCreate, EventOut, EventUpdate
+
+log = logging.getLogger(__name__)
 
 
 class ConflictError(Exception):
@@ -101,7 +104,7 @@ def _day_bounds(dt: datetime, tz: str) -> tuple[datetime, datetime]:
 
 
 def _busy_between(t0: datetime, t1: datetime) -> list[BusyInterval]:
-    return [b for g in get_calendar().list(t0, t1) if (b := to_busy(g))]
+    return [b for g in _cal().list(t0, t1) if (b := to_busy(g))]
 
 
 def _slot_dict(s: datetime, e: datetime, tz: str) -> dict:
@@ -159,20 +162,52 @@ def _check(start: datetime, end: datetime, tz: str, user: User, title: str, excl
 
 
 def _google_call(fn, *a):
+    """Run a Google Calendar call, translating auth/API failures into clean
+    HTTP errors. Messages never include tokens, client secrets or URLs."""
+    from google.auth.exceptions import RefreshError, TransportError
     from googleapiclient.errors import HttpError
 
     try:
         return fn(*a)
-    except HttpError as e:  # pragma: no cover - network path
+    except RefreshError as e:
+        info = e.args[1] if len(e.args) > 1 and isinstance(e.args[1], dict) else {}
+        code = info.get("error") or "refresh_failed"
+        log.error("Google OAuth refresh failed: %s", code)
+        raise HTTPException(
+            502,
+            f"Google Calendar authentication failed ({code}). The server's OAuth client or "
+            "refresh token is invalid or revoked; run backend/scripts/check_google.py.",
+        )
+    except TransportError:
+        log.error("Google OAuth transport error")
+        raise HTTPException(502, "Could not reach Google to authenticate. Try again shortly.")
+    except HttpError as e:
         status = getattr(e.resp, "status", 500)
         if status in (404, 410):
             raise HTTPException(404, "Event not found")
-        raise HTTPException(502, f"Google Calendar error: {e}")
+        reason = (e.reason or "").strip() or "unknown error"
+        log.error("Google Calendar API error %s: %s", status, reason)
+        raise HTTPException(502, f"Google Calendar API error {status}: {reason}")
+
+
+class _SafeCalendar:
+    """Proxy over the calendar client: every method goes through _google_call."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        fn = getattr(self._inner, name)
+        return lambda *a: _google_call(fn, *a)
+
+
+def _cal() -> _SafeCalendar:
+    return _SafeCalendar(get_calendar())
 
 
 # ---------------------------------------------------------------- public API
 def list_events(t0: datetime, t1: datetime, q: str | None = None) -> list[EventOut]:
-    return [to_out(g) for g in get_calendar().list(t0, t1, q) if g.get("status") != "cancelled"]
+    return [to_out(g) for g in _cal().list(t0, t1, q) if g.get("status") != "cancelled"]
 
 
 def create_event(p: EventCreate, user: User) -> EventOut:
@@ -192,7 +227,7 @@ def create_event(p: EventCreate, user: User) -> EventOut:
             "source": user.via, "last_modified_by": user.email,
         }},
     }
-    g = _google_call(get_calendar().insert, body)
+    g = _cal().insert(body)
     store = get_store()
     store.upsert_meta(g["id"], {
         "title": p.title, "owner_email": user.email, "owner_name": user.name, "source": user.via,
@@ -203,7 +238,7 @@ def create_event(p: EventCreate, user: User) -> EventOut:
 
 
 def update_event(event_id: str, p: EventUpdate, user: User) -> EventOut:
-    g = _google_call(get_calendar().get, event_id)
+    g = _cal().get(event_id)
     if g.get("status") == "cancelled":
         raise HTTPException(404, "Event not found")
     cur = to_out(g)
@@ -240,7 +275,7 @@ def update_event(event_id: str, p: EventUpdate, user: User) -> EventOut:
     priv["last_modified_by"] = user.email
     body["extendedProperties"] = {"private": priv}
 
-    g2 = _google_call(get_calendar().patch, event_id, body)
+    g2 = _cal().patch(event_id, body)
     out = to_out(g2)
     store = get_store()
     store.upsert_meta(event_id, {"title": out.title, "start": out.start, "end": out.end, "last_modified_by": user.email})
@@ -249,7 +284,7 @@ def update_event(event_id: str, p: EventUpdate, user: User) -> EventOut:
 
 
 def delete_event(event_id: str, user: User) -> dict:
-    _google_call(get_calendar().delete, event_id)
+    _cal().delete(event_id)
     store = get_store()
     store.mark_deleted(event_id, user.email)
     store.log_action({"action": "delete", "event_id": event_id, "by": user.email, "via": user.via})
