@@ -4,8 +4,8 @@
       "command": "/ABSOLUTE/PATH/TO/shared-calendar/mcp_server/.venv/bin/python",
       "args": ["/ABSOLUTE/PATH/TO/shared-calendar/mcp_server/server.py"],
       "env": {
-        "BACKEND_URL": "https://your-backend.vercel.app",
-        "BACKEND_API_KEY": "sk_usera_random",
+        "BACKEND_URL": "https://shared-calendar-backend-jet.vercel.app",
+        "BACKEND_API_KEY": "<YOUR_USER_API_KEY>",
         "USER_TIMEZONE": "Asia/Kolkata"
       }
     }
