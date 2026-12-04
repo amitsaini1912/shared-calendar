@@ -11,8 +11,19 @@ export const COMMON_TIMEZONES = [
   "Australia/Sydney",
 ];
 
+/** Legacy IANA aliases some browsers still report -> canonical names. */
+const TZ_ALIASES: Record<string, string> = {
+  "Asia/Calcutta": "Asia/Kolkata",
+  "Asia/Saigon": "Asia/Ho_Chi_Minh",
+  "Asia/Katmandu": "Asia/Kathmandu",
+  "Asia/Rangoon": "Asia/Yangon",
+};
+export const normalizeTz = (tz: string) => TZ_ALIASES[tz] ?? tz;
+
 export const browserTz = () =>
-  typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "Asia/Kolkata";
+  normalizeTz(
+    (typeof Intl !== "undefined" && Intl.DateTimeFormat().resolvedOptions().timeZone) || "Asia/Kolkata",
+  );
 
 /** Instant -> "YYYY-MM-DDTHH:mm" wall clock in `tz` (for <input type="datetime-local">). */
 export function toLocalInput(d: Date | string, tz: string): string {

@@ -71,18 +71,34 @@ export default function CalendarApp() {
     setSaving(true);
     setError(null);
     try {
-      const r =
-        action.kind === "create"
-          ? await fetch("/api/events", { method: "POST", body: JSON.stringify(action.body) })
-          : await fetch(`/api/events/${action.id}`, { method: "PATCH", body: JSON.stringify(action.body) });
-      if (r.status === 409) {
-        setConflict(await r.json());
+      let r: Response;
+      try {
+        r =
+          action.kind === "create"
+            ? await fetch("/api/events", { method: "POST", body: JSON.stringify(action.body) })
+            : await fetch(`/api/events/${action.id}`, { method: "PATCH", body: JSON.stringify(action.body) });
+      } catch {
+        setError("Network error: could not reach the server. Check your connection and try again.");
+        return false;
+      }
+      const text = await r.text();
+      let d: any = null;
+      try {
+        d = text ? JSON.parse(text) : null;
+      } catch {
+        /* non-JSON body (e.g. a platform error page) */
+      }
+      if (r.status === 409 && d?.conflicts) {
+        setConflict(d);
         setPending(action);
         return false;
       }
       if (!r.ok) {
-        const d = await r.json().catch(() => ({}));
-        setError(typeof d.detail === "string" ? d.detail : JSON.stringify(d.detail ?? d));
+        const msg =
+          typeof d?.detail === "string" ? d.detail
+          : d?.detail ? JSON.stringify(d.detail)
+          : d?.message ?? (text.trim().slice(0, 200) || r.statusText || "no response body");
+        setError(`Error ${r.status}: ${msg}`);
         return false;
       }
       setConflict(null);

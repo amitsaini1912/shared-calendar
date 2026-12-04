@@ -221,3 +221,28 @@ def test_db_write_failure_does_not_fail_calendar_change(client):
     assert r.status_code == 201
     assert len(client.cal.events) == 1
     assert client.get("/conflicts/logs", headers=A).status_code == 503
+
+
+def test_conflict_with_legacy_calcutta_tz_names_owner(client):
+    assert client.post("/events", json=ev("Architecture review", "14:30", "15:00"), headers=A).status_code == 201
+    r = client.post("/events", json=ev("Design sync", "14:00", "15:00", tz="Asia/Calcutta"), headers=B)
+    assert r.status_code == 409
+    d = r.json()
+    assert d["conflicts"][0]["owner_email"] == "a@gmail.com"
+    assert "Alice's" in d["message"]
+    assert len(d["suggestions"]) >= 2
+
+
+def test_conflict_still_409_when_db_is_down(client):
+    assert client.post("/events", json=ev("Architecture review", "14:30", "15:30"), headers=A).status_code == 201
+
+    class Broken:
+        def __getattr__(self, name):
+            def boom(*a, **k):
+                raise RuntimeError("mongo down")
+            return boom
+
+    db.set_store(db.SafeStore(Broken()))
+    r = client.post("/events", json=ev("Design sync", "14:00", "15:00"), headers=B)
+    assert r.status_code == 409
+    assert r.json()["suggestions"]
