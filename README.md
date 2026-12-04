@@ -94,7 +94,9 @@ Generate secrets: `python -c "import secrets;print(secrets.token_urlsafe(32))"` 
 
 **Deploy (Vercel, always-HTTPS, ~no cold-start issues):**
 ```bash
-cd backend && npx vercel deploy --prod   # set the same env vars in Vercel → Settings → Environment Variables
+# Vercel project → Settings → Root Directory = backend (frontend: frontend), then
+# push to main (GitHub integration) or, from the REPO ROOT: npx vercel deploy --prod
+# Set the same env vars in Vercel → Settings → Environment Variables
 ```
 `backend/vercel.json` only pins the region. **Don't add a catch-all rewrite**: Vercel auto-detects FastAPI from `api/index.py`, and a rewrite to `/api/index` makes every route 404.
 (Alternative: Railway / Cloud Run with the included `Dockerfile` / `Procfile`.)
@@ -105,7 +107,7 @@ cd frontend
 npm install
 cp .env.example .env.local   # GOOGLE_CLIENT_ID/SECRET, NEXTAUTH_SECRET, BACKEND_URL, FRONTEND_SERVICE_KEY, ALLOWED_EMAILS
 npm run dev                  # http://localhost:3000
-npx vercel --prod            # add the same env vars on Vercel; set NEXTAUTH_URL to the Vercel URL
+# deploys from git (Root Directory = frontend); add the same env vars on Vercel; set NEXTAUTH_URL to the Vercel URL
 ```
 
 ### 6. Connect Claude (MCP + Skill)
