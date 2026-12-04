@@ -5,3 +5,7 @@
 **/__pycache__
 **/.venv
 service-account*.json
+
+# Per-user Claude Desktop configs (contain API keys)
+mcp_server/claude_desktop_config.userA.json
+mcp_server/claude_desktop_config.userB.json
