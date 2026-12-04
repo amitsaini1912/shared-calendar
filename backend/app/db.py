@@ -5,9 +5,12 @@ Falls back to an in-memory store when MONGODB_URI is unset (local dev/tests).
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from typing import Any
 
 from .config import get_settings
+
+log = logging.getLogger(__name__)
 
 
 def utcnow() -> datetime:
@@ -43,10 +46,14 @@ class MemoryStore:
 
 class MongoStore:
     def __init__(self, uri: str, db: str):
+        import certifi
         from pymongo import MongoClient
 
-        # Small pool + short timeouts suit serverless runtimes.
-        self._client = MongoClient(uri, maxPoolSize=5, serverSelectionTimeoutMS=5000, tz_aware=True)
+        # Small pool + short timeouts suit serverless runtimes. certifi's CA
+        # bundle avoids CERTIFICATE_VERIFY_FAILED on macOS python.org builds.
+        self._client = MongoClient(
+            uri, maxPoolSize=5, serverSelectionTimeoutMS=5000, tz_aware=True, tlsCAFile=certifi.where()
+        )
         d = self._client[db]
         self._meta = d["event_meta"]
         self._logs = d["conflict_logs"]
@@ -78,6 +85,33 @@ class MongoStore:
         self._audit.insert_one({**doc, "at": utcnow()})
 
 
+class SafeStore:
+    """Mongo is secondary to Google Calendar (the source of truth): a failed
+    metadata/log write must never turn a successful calendar change into a 500.
+    Writes are logged and skipped; reads raise 503."""
+
+    _READS = {"get_meta", "recent_conflicts"}
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        fn = getattr(self._inner, name)
+
+        def call(*a, **kw):
+            try:
+                return fn(*a, **kw)
+            except Exception as e:  # noqa: BLE001
+                log.error("MongoDB %s failed: %s", name, type(e).__name__)
+                if name in self._READS:
+                    from fastapi import HTTPException
+
+                    raise HTTPException(503, "Database temporarily unavailable")
+                return None
+
+        return call
+
+
 _store: Any = None
 
 
@@ -85,7 +119,14 @@ def get_store():
     global _store
     if _store is None:
         s = get_settings()
-        _store = MongoStore(s.mongodb_uri, s.mongodb_db) if s.mongodb_uri else MemoryStore()
+        if s.mongodb_uri:
+            try:
+                _store = SafeStore(MongoStore(s.mongodb_uri, s.mongodb_db))
+            except Exception as e:  # noqa: BLE001 - bad URI / unreachable at startup
+                log.error("MongoDB init failed (%s); using in-memory store", type(e).__name__)
+                return SafeStore(MemoryStore())
+        else:
+            _store = MemoryStore()
     return _store
 
 

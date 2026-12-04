@@ -207,3 +207,17 @@ def test_google_http_error_becomes_502(client):
 def test_google_404_maps_to_404(client):
     gcal.set_calendar(_FailingCalendar(_http_error(404, "Not Found")))
     assert client.delete("/events/missing", headers=A).status_code == 404
+
+
+def test_db_write_failure_does_not_fail_calendar_change(client):
+    class Broken:
+        def __getattr__(self, name):
+            def boom(*a, **k):
+                raise RuntimeError("mongo down")
+            return boom
+
+    db.set_store(db.SafeStore(Broken()))
+    r = client.post("/events", json=ev("Kept", "10:00", "11:00"), headers=A)
+    assert r.status_code == 201
+    assert len(client.cal.events) == 1
+    assert client.get("/conflicts/logs", headers=A).status_code == 503
