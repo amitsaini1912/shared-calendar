@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "shared-calendar": {
+      "command": "/ABSOLUTE/PATH/TO/shared-calendar/mcp_server/.venv/bin/python",
+      "args": ["/ABSOLUTE/PATH/TO/shared-calendar/mcp_server/server.py"],
+      "env": {
+        "BACKEND_URL": "https://your-backend.vercel.app",
+        "BACKEND_API_KEY": "sk_usera_random",
+        "USER_TIMEZONE": "Asia/Kolkata"
+      }
+    }
+  }
+}
