@@ -35,6 +35,9 @@
 | 17 | **Every route 404 on Vercel** — the AI-written `vercel.json` rewrote `/(.*)` → `/api/index`; Vercel now auto-detects FastAPI and routes by the *rewritten* path. | `/health` 404 after deploy (build log warning). | Removed the rewrite; pinned `regions: ["bom1"]`. |
 | 18 | **Conflict modal showed `{}`** — the web app parsed error bodies as JSON only; a non-JSON platform error became `JSON.stringify({})`. Browser also reported `Asia/Calcutta`. | User B test on the live app. | Frontend shows `Error <status>: <text>`; proxy has a 25 s timeout and returns JSON 502/504; `browserTz()` normalises legacy zone names. Backend 409 path covered by new tests (`Asia/Calcutta`, DB down). |
 | 19 | **Deployment hygiene** — `vercel link` writes a `VERCEL_OIDC_TOKEN` into `.env.local`; a bulk env-upload script copied it to the project. | Noticed in `vercel env ls`. | Removed it; uploads now skip it. Test API keys that were shared in chat were rotated before submission. |
+| 20 | **Unpinned dependencies broke a redeploy** — `fastapi>=0.115` pulled a release whose built-in OpenTelemetry instrumentation called `get_logger()` with a signature the installed `opentelemetry` didn't accept → `/health` 500 on Vercel. | Redeploy after a one-line env change. | Rolled back (`vercel promote` of last good deployment), pinned `fastapi`, `starlette`, `opentelemetry-api`; verified on a preview deployment before promoting. |
+| 21 | **`ssl.SSLError: record layer failure` on create** — the Google client shared one `httplib2` connection across FastAPI's worker threads and across frozen/thawed serverless instances; httplib2 isn't thread-safe. The insert succeeded but the response read failed → 500 with the event already created. | Live check after redeploy. | Each Google call gets its own `AuthorizedHttp(httplib2.Http())` with `num_retries=2`; `OSError`/SSL errors → 502. Verified with 30 parallel requests (all 200). |
+| 22 | **Inconsistent names** — web users were named after their Google profile ("Amit Saini"), MCP users after `API_KEYS`, and old events kept whatever was stored. | Demo prep. | Names configured in `API_KEYS` win everywhere (web, MCP, existing events). Test added. |
 
 ## 3. Automated test results
 Command: `cd backend && pytest -v` (run 4 Dec 2026) — unit tests for the conflict engine and integration tests through the FastAPI routes with an in-memory Google Calendar fake.
@@ -64,6 +67,8 @@ tests/test_api.py::test_google_404_maps_to_404 PASSED
 tests/test_api.py::test_db_write_failure_does_not_fail_calendar_change PASSED
 tests/test_api.py::test_conflict_with_legacy_calcutta_tz_names_owner PASSED
 tests/test_api.py::test_conflict_still_409_when_db_is_down PASSED
+tests/test_api.py::test_configured_display_name_wins_for_web_users_and_old_events PASSED
+tests/test_api.py::test_network_error_becomes_502 PASSED
 tests/test_conflicts.py::test_back_to_back_is_not_conflict PASSED
 tests/test_conflicts.py::test_partial_overlap_is_conflict PASSED
 tests/test_conflicts.py::test_containment_is_conflict PASSED
@@ -86,7 +91,7 @@ tests/test_conflicts.py::test_not_before_skips_past_slots PASSED
 tests/test_conflicts.py::test_custom_working_hours PASSED
 tests/test_conflicts.py::test_slots_in_requester_timezone_day PASSED
 tests/test_conflicts.py::test_specific_day_parameter PASSED
-============================== 46 passed in 0.32s ==============================
+============================== 48 passed in 0.31s ==============================
 ```
 
 ### Live end-to-end checks (real Google Calendar + Atlas + Vercel)

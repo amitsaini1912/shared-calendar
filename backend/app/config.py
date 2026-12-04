@@ -32,6 +32,14 @@ class Settings:
     work_end: time
     cors_origins: list[str]
 
+    def display_name(self, email: str, fallback: str) -> str:
+        """Configured name (from API_KEYS) for a known email, so a user is
+        named the same in the web app, via Claude and on old events."""
+        for info in self.api_keys.values():
+            if info["email"] == email.lower():
+                return info["name"]
+        return fallback
+
 
 def _load_api_keys() -> dict:
     """API_KEYS="key1|alice@gmail.com|Alice,key2|bob@gmail.com|Bob" """

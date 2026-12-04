@@ -40,8 +40,19 @@ class GoogleCalendarClient:
             token_uri="https://oauth2.googleapis.com/token",
             scopes=SCOPES,
         )
+        self._creds = creds
         self._svc = build("calendar", "v3", credentials=creds, cache_discovery=False)
         self._cal = calendar_id
+
+    def _run(self, request):
+        """httplib2 connections are not thread-safe and go stale when a
+        serverless instance is frozen (ssl 'record layer failure'), so every
+        call gets its own authorized connection, as Google recommends."""
+        import google_auth_httplib2
+        import httplib2
+
+        http = google_auth_httplib2.AuthorizedHttp(self._creds, http=httplib2.Http(timeout=20))
+        return request.execute(http=http, num_retries=2)
 
     def list(self, time_min: datetime, time_max: datetime, q: str | None = None) -> list[dict]:
         items: list[dict] = []
@@ -58,23 +69,23 @@ class GoogleCalendarClient:
             )
             if q:
                 kw["q"] = q
-            resp = self._svc.events().list(**kw).execute()
+            resp = self._run(self._svc.events().list(**kw))
             items.extend(resp.get("items", []))
             token = resp.get("nextPageToken")
             if not token:
                 return items
 
     def get(self, event_id: str) -> dict:
-        return self._svc.events().get(calendarId=self._cal, eventId=event_id).execute()
+        return self._run(self._svc.events().get(calendarId=self._cal, eventId=event_id))
 
     def insert(self, body: dict) -> dict:
-        return self._svc.events().insert(calendarId=self._cal, body=body).execute()
+        return self._run(self._svc.events().insert(calendarId=self._cal, body=body))
 
     def patch(self, event_id: str, body: dict) -> dict:
-        return self._svc.events().patch(calendarId=self._cal, eventId=event_id, body=body).execute()
+        return self._run(self._svc.events().patch(calendarId=self._cal, eventId=event_id, body=body))
 
     def delete(self, event_id: str) -> None:
-        self._svc.events().delete(calendarId=self._cal, eventId=event_id).execute()
+        self._run(self._svc.events().delete(calendarId=self._cal, eventId=event_id))
 
 
 class InMemoryCalendar:

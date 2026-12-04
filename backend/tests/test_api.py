@@ -246,3 +246,22 @@ def test_conflict_still_409_when_db_is_down(client):
     r = client.post("/events", json=ev("Design sync", "14:00", "15:00"), headers=B)
     assert r.status_code == 409
     assert r.json()["suggestions"]
+
+
+def test_configured_display_name_wins_for_web_users_and_old_events(client):
+    h = {**WEB_B, "X-User-Name": "Google Profile Name"}
+    assert client.get("/me", headers=h).json()["name"] == "Bob"
+    client.cal.insert({"summary": "Old", "start": {"dateTime": f"{DAY}T10:00:00+05:30"},
+                       "end": {"dateTime": f"{DAY}T11:00:00+05:30"},
+                       "extendedProperties": {"private": {"owner_email": "a@gmail.com", "owner_name": "Old Name"}}})
+    r = client.get("/events", params={"start": f"{DAY}T00:00:00", "end": f"{DAY}T23:59:00"}, headers=A)
+    assert [e["owner_name"] for e in r.json()] == ["Alice"]
+
+
+def test_network_error_becomes_502(client):
+    import ssl
+
+    gcal.set_calendar(_FailingCalendar(ssl.SSLError("record layer failure")))
+    r = client.get("/events", headers=A)
+    assert r.status_code == 502
+    assert "Network error" in r.json()["detail"]

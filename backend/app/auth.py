@@ -45,6 +45,6 @@ def current_user(
             raise HTTPException(401, "Missing X-User-Email")
         if s.allowed_emails and email not in s.allowed_emails:
             raise HTTPException(403, f"{email} is not an allowed user of this calendar")
-        return User(email=email, name=x_user_name or email, via="web")
+        return User(email=email, name=s.display_name(email, x_user_name or email), via="web")
 
     raise HTTPException(401, "Invalid token")

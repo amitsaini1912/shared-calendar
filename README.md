@@ -85,7 +85,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env        # fill in GOOGLE_CLIENT_ID / SECRET / REFRESH_TOKEN, keys, emails
 python scripts/check_google.py   # verifies OAuth client + refresh token, lists calendar names only
-pytest -v                   # 46 tests
+pytest -v                   # 48 tests
 uvicorn app.main:app --reload   # http://localhost:8000/docs
 ```
 Offline dev without Google: `USE_FAKE_CALENDAR=1 uvicorn app.main:app`.
@@ -142,7 +142,7 @@ Deploy `mcp_server/` (Dockerfile; Railway/Cloud Run/Render paid) with `BACKEND_U
 ```bash
 cd backend && pytest -v
 ```
-46 tests: overlap semantics (back-to-back, containment, 1-minute overlap), cross-timezone and DST, slot suggestion (working hours, past slots, nearest-first, full day), and API-level flows with an in-memory Google Calendar fake (attribution, cross-user 409, booking a suggestion, edit keeps duration, edit excludes itself, delete, search, availability, validation, auth), Google OAuth/API failures → 502 without leaking secrets, MongoDB outages not breaking calendar writes or 409s, and the legacy `Asia/Calcutta` zone name.
+48 tests: overlap semantics (back-to-back, containment, 1-minute overlap), cross-timezone and DST, slot suggestion (working hours, past slots, nearest-first, full day), and API-level flows with an in-memory Google Calendar fake (attribution, cross-user 409, booking a suggestion, edit keeps duration, edit excludes itself, delete, search, availability, validation, auth), Google OAuth/API failures → 502 without leaking secrets, network/TLS errors → 502, configured display names, MongoDB outages not breaking calendar writes or 409s, and the legacy `Asia/Calcutta` zone name.
 
 ## Demo
 See [DEMO.md](DEMO.md) for the 3–5 minute split-screen script.

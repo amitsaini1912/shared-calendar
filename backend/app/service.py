@@ -55,7 +55,7 @@ def owner_of(g: dict) -> tuple[str, str]:
     organizer = g.get("organizer") or {}
     email = priv.get("owner_email") or creator.get("email") or organizer.get("email") or "unknown"
     name = priv.get("owner_name") or creator.get("displayName") or email.split("@")[0]
-    return email.lower(), name
+    return email.lower(), get_settings().display_name(email, name)
 
 
 def to_out(g: dict) -> EventOut:
@@ -188,6 +188,9 @@ def _google_call(fn, *a):
         reason = (e.reason or "").strip() or "unknown error"
         log.error("Google Calendar API error %s: %s", status, reason)
         raise HTTPException(502, f"Google Calendar API error {status}: {reason}")
+    except OSError as e:  # ssl.SSLError, socket timeouts, connection resets
+        log.error("Network error talking to Google: %s", type(e).__name__)
+        raise HTTPException(502, "Network error talking to Google Calendar. Please retry.")
 
 
 class _SafeCalendar:
