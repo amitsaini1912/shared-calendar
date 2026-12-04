@@ -19,9 +19,14 @@ Three connected parts:
 ```
 
 ## Live URLs
-- Frontend: `https://<your-frontend>.vercel.app`
-- Backend: `https://<your-backend>.vercel.app` (health: `/health`, docs: `/docs`)
-- MCP (remote, optional): `https://<your-mcp-host>/mcp?key=<user key>`
+| | URL |
+|---|---|
+| Web app (Google Sign-In) | https://shared-calendar-frontend.vercel.app |
+| Backend API | https://shared-calendar-backend-jet.vercel.app — [`/health`](https://shared-calendar-backend-jet.vercel.app/health), [`/docs`](https://shared-calendar-backend-jet.vercel.app/docs) |
+| MCP server | local stdio in Claude Desktop (`mcp_server/server.py`), talks to the backend above |
+| Claude Skill | `shared-calendar-skill.zip` (repo root) |
+
+Both Vercel projects run in **`bom1` (Mumbai)**, next to MongoDB Atlas (`ap-south-1`) and the IST users.
 
 ## Design decisions
 - **Calendar access**: the backend writes to the shared calendar as **User A (calendar owner) via OAuth 2.0** — the project's OAuth client + User A's refresh token (env var). Access tokens refresh automatically. (A service account was the first plan, but Google's default org policy `iam.disableServiceAccountKeyCreation` blocks key downloads, so OAuth is used instead — no key files at all.)
@@ -79,7 +84,8 @@ cd backend
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env        # fill in GOOGLE_CLIENT_ID / SECRET / REFRESH_TOKEN, keys, emails
-pytest -v                   # 36 tests
+python scripts/check_google.py   # verifies OAuth client + refresh token, lists calendar names only
+pytest -v                   # 46 tests
 uvicorn app.main:app --reload   # http://localhost:8000/docs
 ```
 Offline dev without Google: `USE_FAKE_CALENDAR=1 uvicorn app.main:app`.
@@ -88,8 +94,9 @@ Generate secrets: `python -c "import secrets;print(secrets.token_urlsafe(32))"` 
 
 **Deploy (Vercel, always-HTTPS, ~no cold-start issues):**
 ```bash
-cd backend && npx vercel --prod      # set the same env vars in Vercel → Settings → Environment Variables
+cd backend && npx vercel deploy --prod   # set the same env vars in Vercel → Settings → Environment Variables
 ```
+`backend/vercel.json` only pins the region. **Don't add a catch-all rewrite**: Vercel auto-detects FastAPI from `api/index.py`, and a rewrite to `/api/index` makes every route 404.
 (Alternative: Railway / Cloud Run with the included `Dockerfile` / `Procfile`.)
 
 ### 5. Frontend
@@ -108,6 +115,8 @@ cd mcp_server && python -m venv .venv && .venv/bin/pip install -r requirements.t
 ```
 Edit Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows) using `mcp_server/claude_desktop_config.example.json`. Use **User A's API key** on User A's machine/profile and **User B's key** for User B. Restart Claude Desktop → the 🔨 tools icon shows `shared-calendar`.
 
+Switching users on one Mac (used in the demo): keep `mcp_server/claude_desktop_config.userA.json` / `.userB.json` (git-ignored), copy the one you want over the Claude Desktop config, then ⌘Q and reopen Claude Desktop.
+
 **Option 2 — claude.ai remote connector**
 Deploy `mcp_server/` (Dockerfile; Railway/Cloud Run/Render paid) with `BACKEND_URL` set, then in claude.ai → Settings → Connectors → *Add custom connector* → URL `https://<mcp-host>/mcp?key=<that user's API key>`.
 
@@ -116,11 +125,14 @@ Deploy `mcp_server/` (Dockerfile; Railway/Cloud Run/Render paid) with `BACKEND_U
 **Voice**: macOS Dictation (press 🎤 / Fn Fn) or Windows Voice Typing (Win + H) inside the Claude chat box, or Claude's own voice input.
 
 ### Reviewer access
-- Add the reviewer's Gmail to `ALLOWED_EMAILS` **and** as an OAuth test user → they can sign in to the Vercel app.
+- **Web app:** https://shared-calendar-frontend.vercel.app. The OAuth app is in *Testing* mode, so sign-in only works for listed accounts. Send me your Gmail and I'll add it as an OAuth test user **and** to `ALLOWED_EMAILS` on both Vercel projects (≈2 min).
+- **API:** https://shared-calendar-backend-jet.vercel.app/docs (needs an API key; available on request).
 - Or view the calendar read-only: calendar settings → *Make available to public* (see only free/busy or all details) and share the embed link.
 - No passwords are shared; multi-user behaviour is shown in the video.
 
 ## Security
+- Keys were rotated before submission (`FRONTEND_SERVICE_KEY`, `API_KEYS`); the old ones return 401.
+- Google errors are returned as 502 with a short reason, never with tokens or client secrets.
 - No secrets in Git (`.env*` ignored; all keys via env vars).
 - The service key is used only server-side by Next.js API routes; the browser never sees it.
 - API keys are user-scoped and compared in constant time; web users are limited to `ALLOWED_EMAILS` both at sign-in and in the backend.
@@ -130,12 +142,11 @@ Deploy `mcp_server/` (Dockerfile; Railway/Cloud Run/Render paid) with `BACKEND_U
 ```bash
 cd backend && pytest -v
 ```
-36 tests: overlap semantics (back-to-back, containment, 1-minute overlap), cross-timezone and DST, slot suggestion (working hours, past slots, nearest-first, full day), and API-level flows with an in-memory Google Calendar fake (attribution, cross-user 409, booking a suggestion, edit keeps duration, edit excludes itself, delete, search, availability, validation, auth).
+46 tests: overlap semantics (back-to-back, containment, 1-minute overlap), cross-timezone and DST, slot suggestion (working hours, past slots, nearest-first, full day), and API-level flows with an in-memory Google Calendar fake (attribution, cross-user 409, booking a suggestion, edit keeps duration, edit excludes itself, delete, search, availability, validation, auth), Google OAuth/API failures → 502 without leaking secrets, MongoDB outages not breaking calendar writes or 409s, and the legacy `Asia/Calcutta` zone name.
 
-## Demo script (3–5 min, split screen)
-1. Left: Claude Desktop as **User A** → 🎤 "Schedule a 1-hour architecture review tomorrow at 2:30 PM IST." → appears top-right (Google Calendar) and bottom-right (Vercel) within ~5 s.
-2. Switch to **User B** (second Claude profile / browser) → 🎤 "Book a design sync tomorrow from 2 to 3 PM IST." → Claude: overlaps User A's review, lists alternatives → "the first one" → booked.
-3. 🎤 "Move my design sync to 4:30 PM." → updates everywhere.
-4. Vercel UI as User B: create an event over User A's slot → yellow conflict banner with owner + one-click suggestions → click one.
-5. 🎤 "Cancel the design sync tomorrow." → disappears everywhere.
-6. Edit an event directly in calendar.google.com → Vercel reflects it automatically.
+## Demo
+See [DEMO.md](DEMO.md) for the 3–5 minute split-screen script.
+
+## Known limits
+- The OAuth app is in Google *Testing* mode: User A's refresh token expires 7 days after issue (issued 4 Dec 2026). Regenerate via OAuth Playground and update `GOOGLE_REFRESH_TOKEN` on Vercel if the API returns 502 "authentication failed (invalid_grant)".
+- Vercel Hobby keeps runtime logs for only 30 minutes.

@@ -4,7 +4,7 @@
 | Tool | Used for |
 |---|---|
 | Claude (claude.ai, Claude Opus) | Architecture, first drafts of backend, conflict engine, MCP server, frontend, tests, README |
-| _(add any others you used, e.g. Claude Code / Cursor)_ | |
+| Claude Code (CLI, Claude Opus) | Live debugging (OAuth, Mongo, Vercel), error handling + tests, deployment, MCP end-to-end testing, docs |
 
 **How I prompted**
 - Gave the full assessment spec, then asked for the architecture first (service account vs. per-user OAuth tokens, where identity comes from, how the MCP authenticates).
@@ -27,10 +27,17 @@
 | 9 | **Timezone database missing on serverless** — `zoneinfo` needs system tzdata, which minimal Lambda-style images may not ship. | Risk identified before deploy. | Added `tzdata` to requirements. |
 | 10 | **Token expiry in the web app** — first design forwarded the Google ID token to the backend; it expires after 1 h, which would break a long demo. | Design review. | Next.js server routes call the backend with a server-only service key + the verified session email. |
 | 11 | **Service-account design blocked in practice** — the AI-proposed architecture used a service-account JSON key, but creating the key failed with Google's default org policy `iam.disableServiceAccountKeyCreation`. | Real error in GCP console during setup. | Switched calendar access to OAuth 2.0 as the calendar owner (User A) with a refresh token; no key files exist anymore. Tests unchanged (they use the in-memory fake). |
-| _(add)_ | _Issues found during live deployment (OAuth redirect URI mismatch, calendar not shared with service account → 404, etc.)_ | | |
+| 12 | **Access token pasted as refresh token** — `GOOGLE_REFRESH_TOKEN` held a `ya29.…` *access* token (expires in 1 h) instead of a `1//…` refresh token, minted against the Playground's built-in client. | Every Google call failed; probing the token endpoint returned `unauthorized_client`. | Wrote `scripts/check_google.py` (prints only shapes/prefix checks + calendar names). Regenerated the token in OAuth Playground with *Use your own OAuth credentials*. |
+| 13 | **`invalid_client: The OAuth client was not found`** | Earlier `RefreshError` in logs; `POST/GET /events` returned 500. | Diagnosed by sending a deliberately fake refresh token: `invalid_grant` ⇒ client ID/secret now valid (old value had been a wrong client). Re-copied client credentials. |
+| 14 | **Google failures surfaced as 500** — `list()` (used by `GET /events` and every conflict check) bypassed the error wrapper, and `RefreshError` wasn't caught at all. | The 500s above. | All Google calls go through one proxy that maps `RefreshError`/`TransportError`/`HttpError` → 502 (404/410 → 404) with no secrets. 7 tests; 6 fail on the old code. |
+| 15 | **Event created in Google but API returned 500** — MongoDB write after a successful insert raised (bad URI), so the client saw a failure and retrying produced a conflict with its own event. | Live end-to-end test. | Mongo is best-effort for writes (`SafeStore`: log and continue), reads → 503. Test added. |
+| 16 | **Atlas TLS failure on macOS** — `CERTIFICATE_VERIFY_FAILED` (python.org Python has no system CA bundle). Also a `.env` typo `MONGODB_URI=MONGODB_URI=…`. | Mongo ping. | `MongoClient(..., tlsCAFile=certifi.where())`; fixed the line. |
+| 17 | **Every route 404 on Vercel** — the AI-written `vercel.json` rewrote `/(.*)` → `/api/index`; Vercel now auto-detects FastAPI and routes by the *rewritten* path. | `/health` 404 after deploy (build log warning). | Removed the rewrite; pinned `regions: ["bom1"]`. |
+| 18 | **Conflict modal showed `{}`** — the web app parsed error bodies as JSON only; a non-JSON platform error became `JSON.stringify({})`. Browser also reported `Asia/Calcutta`. | User B test on the live app. | Frontend shows `Error <status>: <text>`; proxy has a 25 s timeout and returns JSON 502/504; `browserTz()` normalises legacy zone names. Backend 409 path covered by new tests (`Asia/Calcutta`, DB down). |
+| 19 | **Deployment hygiene** — `vercel link` writes a `VERCEL_OIDC_TOKEN` into `.env.local`; a bulk env-upload script copied it to the project. | Noticed in `vercel env ls`. | Removed it; uploads now skip it. Test API keys that were shared in chat were rotated before submission. |
 
 ## 3. Automated test results
-Command: `cd backend && pytest -v` — unit tests for the conflict engine and integration tests through the FastAPI routes with an in-memory Google Calendar fake.
+Command: `cd backend && pytest -v` (run 4 Dec 2026) — unit tests for the conflict engine and integration tests through the FastAPI routes with an in-memory Google Calendar fake.
 
 ```
 tests/test_api.py::test_auth_required PASSED
@@ -47,6 +54,16 @@ tests/test_api.py::test_search_and_list PASSED
 tests/test_api.py::test_availability PASSED
 tests/test_api.py::test_validation PASSED
 tests/test_api.py::test_allow_conflict_flag PASSED
+tests/test_api.py::test_refresh_error_becomes_502_without_secrets[get-/events-None] PASSED
+tests/test_api.py::test_refresh_error_becomes_502_without_secrets[post-/events-body1] PASSED
+tests/test_api.py::test_refresh_error_becomes_502_without_secrets[patch-/events/ev1-body2] PASSED
+tests/test_api.py::test_refresh_error_becomes_502_without_secrets[delete-/events/ev1-None] PASSED
+tests/test_api.py::test_refresh_error_becomes_502_without_secrets[get-/availability?day=2026-12-06-None] PASSED
+tests/test_api.py::test_google_http_error_becomes_502 PASSED
+tests/test_api.py::test_google_404_maps_to_404 PASSED
+tests/test_api.py::test_db_write_failure_does_not_fail_calendar_change PASSED
+tests/test_api.py::test_conflict_with_legacy_calcutta_tz_names_owner PASSED
+tests/test_api.py::test_conflict_still_409_when_db_is_down PASSED
 tests/test_conflicts.py::test_back_to_back_is_not_conflict PASSED
 tests/test_conflicts.py::test_partial_overlap_is_conflict PASSED
 tests/test_conflicts.py::test_containment_is_conflict PASSED
@@ -69,7 +86,13 @@ tests/test_conflicts.py::test_not_before_skips_past_slots PASSED
 tests/test_conflicts.py::test_custom_working_hours PASSED
 tests/test_conflicts.py::test_slots_in_requester_timezone_day PASSED
 tests/test_conflicts.py::test_specific_day_parameter PASSED
-============================== 36 passed in 0.29s ==============================
+============================== 46 passed in 0.32s ==============================
 ```
 
-Also verified manually: an MCP client called the running MCP server over Streamable HTTP with two different user keys — User A booked "Architecture review" 14:30–15:30 IST, User B's 14:00–15:00 request returned `status: "conflict"` naming User A with alternative slots, and `list_events(query="architecture")` returned the event attributed to User A. Frontend: `next build` passes type-checking.
+### Live end-to-end checks (real Google Calendar + Atlas + Vercel)
+- `scripts/check_google.py` → token refreshes, "Team Shared [owner]" visible.
+- Backend (local and https://shared-calendar-backend-jet.vercel.app): User A creates 2:30–3:30 PM → 201; same request → 409 "overlaps with your own booking" + 3 suggestions; User B 2–3 PM → 409 naming User A + 3 suggestions; documents written to `event_meta`, `conflict_logs`, `audit_log`; delete → `deleted: true` + audit entry; old (pre-rotation) key → 401.
+- MCP over stdio against the deployed backend: all 7 tools; User B's conflict names User A, B books suggested slot, moves it (duration kept), lists, deletes.
+- Web app (https://shared-calendar-frontend.vercel.app): both users sign in; create/edit/drag/delete; cross-user conflict banner with clickable suggestions; 5 s auto-refresh.
+
+Earlier (development): an MCP client called the running MCP server over Streamable HTTP with two different user keys — User A booked "Architecture review" 14:30–15:30 IST, User B's 14:00–15:00 request returned `status: "conflict"` naming User A with alternative slots, and `list_events(query="architecture")` returned the event attributed to User A. Frontend: `next build` passes type-checking.
